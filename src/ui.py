@@ -89,10 +89,155 @@ with st.sidebar:
     st.markdown(f"**Embeddings:** `{os.getenv('Embeddings_model', 'LOCAL').upper()}`")
 
     st.markdown("---")
-    if st.button("🗑️ New Session", use_container_width=True):
+    if st.button("🗑️ New Session", width="stretch"):
         st.session_state.ui_messages = []
         st.session_state.thread_id = str(uuid.uuid4())
         st.rerun()
+
+
+EXAMPLE_QUESTIONS = [
+    "How many shipments are High Risk, and what does the SOP say to do for a temperature excursion?",
+    "Show the 5 hottest cold-chain breaches and the current weather at those locations.",
+    "How many High Risk shipments need Tier 2 escalation? Show the 5 with the highest delay probability.",
+    "How many shipments face port congestion above 7, and what diversion does the SOP require?",
+    "Compare average cargo temperature and delay probability across risk classes.",
+]
+
+BREACH_TEMP_C = 4.0        # SOP §1: fresh perishables must stay between 0.0 and 4.0 °C
+CONGESTION_LIMIT = 7.0     # SOP §2: standard routing suspended above this port congestion
+ESCALATION_DELAY = 0.65    # SOP §3: High Risk + delay probability above this -> Tier 2
+
+
+@st.cache_data(ttl="1h", show_spinner=False)
+def load_fleet_metrics() -> dict:
+    """Fleet-wide aggregates from the semantic view, read with the read-only agent login."""
+    with get_log_engine().connect() as conn:
+        summary = conn.execute(text("""
+            SELECT
+                COUNT(*)                                                         AS total,
+                SUM(CASE WHEN Risk_Classification = 'High Risk' THEN 1 ELSE 0 END) AS high_risk,
+                SUM(CASE WHEN Current_Temperature_C > :breach THEN 1 ELSE 0 END)  AS breaches,
+                AVG(CAST(Delay_Probability AS FLOAT))                            AS avg_delay,
+                SUM(CASE WHEN Port_Congestion_Level > :congestion THEN 1 ELSE 0 END) AS congested,
+                SUM(CASE WHEN Risk_Classification = 'High Risk'
+                          AND Delay_Probability > :escalation THEN 1 ELSE 0 END)  AS escalations,
+                MIN([Timestamp]) AS first_ts,
+                MAX([Timestamp]) AS last_ts
+            FROM FDE_VIEWS.VW_ACTIVE_FLEET
+        """), {"breach": BREACH_TEMP_C, "congestion": CONGESTION_LIMIT,
+               "escalation": ESCALATION_DELAY}).mappings().one()
+
+        risk_mix = pd.read_sql(text("""
+            SELECT Risk_Classification AS risk_class, COUNT(*) AS shipments
+            FROM FDE_VIEWS.VW_ACTIVE_FLEET
+            GROUP BY Risk_Classification
+        """), conn)
+
+        monthly = pd.read_sql(text("""
+            SELECT DATEFROMPARTS(YEAR([Timestamp]), MONTH([Timestamp]), 1) AS month,
+                   100.0 * SUM(CASE WHEN Current_Temperature_C > :breach THEN 1 ELSE 0 END)
+                         / COUNT(*) AS breach_rate_pct
+            FROM FDE_VIEWS.VW_ACTIVE_FLEET
+            GROUP BY DATEFROMPARTS(YEAR([Timestamp]), MONTH([Timestamp]), 1)
+            ORDER BY month
+        """), conn, params={"breach": BREACH_TEMP_C})
+
+    return {"summary": dict(summary), "risk_mix": risk_mix, "monthly": monthly}
+
+
+@st.fragment
+def fleet_metrics_section() -> None:
+    """KPI cards + charts. A fragment, so a slow (resuming) database never blocks the chat."""
+    with st.skeleton(height=330):
+        try:
+            data = load_fleet_metrics()
+        except Exception as e:
+            st.warning(f"Fleet metrics are unavailable right now ({type(e).__name__}). "
+                       "The database may be resuming; try again in a minute.",
+                       icon=":material/cloud_off:")
+            if st.button("Retry", icon=":material/refresh:", key="retry_metrics"):
+                load_fleet_metrics.clear()
+                st.rerun(scope="fragment")
+            return
+
+        s = data["summary"]
+        total = s["total"] or 0
+        pct = (lambda n: f"{100 * (n or 0) / total:.1f}% of fleet") if total else (lambda n: "")
+        st.caption(f"{total:,} telemetry records, {s['first_ts']:%b %Y} to {s['last_ts']:%b %Y}. "
+                   "Thresholds follow the cold-chain SOP. Refreshed hourly.")
+
+        with st.container(horizontal=True):
+            st.metric("Shipments tracked", f"{total:,}", border=True,
+                      icon=":material/local_shipping:")
+            st.metric("High risk", f"{s['high_risk'] or 0:,}", pct(s["high_risk"]),
+                      delta_color="off", delta_arrow="off", border=True,
+                      icon=":material/warning:")
+            st.metric("Cold-chain breaches", f"{s['breaches'] or 0:,}", pct(s["breaches"]),
+                      delta_color="off", delta_arrow="off", border=True,
+                      icon=":material/thermostat:",
+                      help=f"Cargo temperature above {BREACH_TEMP_C} °C (SOP §1).",
+                      chart_data=data["monthly"]["breach_rate_pct"].tolist(), chart_type="line")
+            st.metric("Tier 2 escalations", f"{s['escalations'] or 0:,}", pct(s["escalations"]),
+                      delta_color="off", delta_arrow="off", border=True,
+                      icon=":material/priority_high:",
+                      help=f"High Risk with delay probability above {ESCALATION_DELAY} (SOP §3).")
+            st.metric("Port congestion > 7", f"{s['congested'] or 0:,}", pct(s["congested"]),
+                      delta_color="off", delta_arrow="off", border=True,
+                      icon=":material/directions_boat:",
+                      help=f"Port congestion level above {CONGESTION_LIMIT} (SOP §2).")
+            st.metric("Avg delay probability", f"{(s['avg_delay'] or 0):.0%}", border=True,
+                      icon=":material/schedule:")
+
+        col1, col2 = st.columns([1, 2])
+        with col1:
+            with st.container(border=True):
+                st.markdown("**Shipments by risk class**")
+                st.bar_chart(data["risk_mix"], x="risk_class", y="shipments",
+                             x_label="", y_label="Shipments", height=220)
+        with col2:
+            with st.container(border=True):
+                st.markdown("**Monthly cold-chain breach rate (%)**")
+                st.line_chart(data["monthly"], x="month", y="breach_rate_pct",
+                              x_label="", y_label="Breach rate (%)", height=220)
+
+
+def ask_example(question: str) -> None:
+    st.session_state.pending_prompt = question
+
+
+def render_about_panel() -> None:
+    """Expandable intro: what the project is, what to ask, and live fleet metrics."""
+    with st.expander("About this project", icon=":material/info:",
+                     expanded=not st.session_state.ui_messages):
+        st.markdown(
+            "An AI dispatch assistant for a refrigerated (cold-chain) fleet. Ask a question in "
+            "plain English. The agent decides which tools to use and answers with an executive "
+            "summary, a telemetry table and an action plan that cites the company SOP."
+        )
+        with st.container(horizontal=True):
+            for icon, title, body in [
+                (":material/database:", "Fleet telemetry",
+                 "Read-only T-SQL over 32k shipment records: GPS, cargo temperature, risk "
+                 "class, delay probability and port congestion."),
+                (":material/partly_cloudy_day:", "Live corridor conditions",
+                 "Current weather and wind at any shipment's coordinates (Open-Meteo)."),
+                (":material/menu_book:", "SOP compliance",
+                 "Semantic search over the cold-chain policy (Pinecone vector index)."),
+            ]:
+                with st.container(border=True):
+                    st.markdown(f"{icon} **{title}**")
+                    st.caption(body)
+        st.caption("Reasoning: LangGraph agent on DeepSeek. Every tool call is written to an "
+                   "append-only audit log. The database login can only read one view.")
+
+        st.markdown("**Try a question**")
+        with st.container(horizontal=True, wrap=True):
+            for i, question in enumerate(EXAMPLE_QUESTIONS):
+                st.button(question, key=f"example_{i}", icon=":material/chat:",
+                          on_click=ask_example, args=(question,))
+
+        st.markdown("**Fleet at a glance**")
+        fleet_metrics_section()
 
 
 def render_traces(traces: list[dict]) -> None:
@@ -113,12 +258,15 @@ if app_mode == "🧊 Dispatch Console":
     st.title("Cold-Chain Incident Control Dashboard")
     st.caption("Fleet telemetry • Live corridor conditions • SOP compliance")
 
+    render_about_panel()
+
     for entry in st.session_state.ui_messages:
         with st.chat_message(entry["role"], avatar="👤" if entry["role"] == "user" else "🤖"):
             render_traces(entry.get("traces", []))
             st.markdown(entry["content"])
 
-    if user_input := st.chat_input("Ask about fleet telemetry, corridor conditions, or SOP thresholds..."):
+    typed = st.chat_input("Ask about fleet telemetry, corridor conditions, or SOP thresholds...")
+    if user_input := typed or st.session_state.pop("pending_prompt", None):
         st.session_state.ui_messages.append({"role": "user", "content": user_input})
         with st.chat_message("user", avatar="👤"):
             st.markdown(user_input)
@@ -185,7 +333,7 @@ elif app_mode == "🛡️ Security & Audit Logs":
             input_user = st.text_input("Admin Username", value=os.getenv("SQL_ADMIN_USER", ""))
         with col2:
             input_pass = st.text_input("Admin Password", type="password")
-        submitted = st.form_submit_button("Authenticate & Load Logs", use_container_width=True)
+        submitted = st.form_submit_button("Authenticate & Load Logs", width="stretch")
 
     if submitted:
         expected_user = os.getenv("SQL_ADMIN_USER", "")
@@ -218,7 +366,7 @@ elif app_mode == "🛡️ Security & Audit Logs":
                             "Content": "Payload",
                         },
                         hide_index=True,
-                        use_container_width=True,
+                        width="stretch",
                         height=600,
                     )
             except Exception as e:
