@@ -10,7 +10,7 @@ services:
       MSSQL_PID: Developer
       MSSQL_SA_PASSWORD: ${SQL_ADMIN_PASSWORD}
     ports:
-      - "${SQL_SERVER_PORT:-1433}:1433"
+      - "127.0.0.1:${SQL_SERVER_PORT:-1433}:1433"
     volumes:
       - mssql_data:/var/opt/mssql
     healthcheck:

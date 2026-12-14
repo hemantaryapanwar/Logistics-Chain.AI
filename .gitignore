@@ -26,3 +26,16 @@ Data/Cache/
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# streamlit
+.agents/skills/developing-with-streamlit
+.claude/skills/developing-with-streamlit
+
+# Cloudflare Worker tooling
+node_modules/
+.wrangler/
+privatekey
+# Oracle VM SSH keys (never commit)
+privatekey/
+*.key
+*.pem

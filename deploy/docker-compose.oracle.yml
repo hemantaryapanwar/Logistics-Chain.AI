@@ -1,0 +1,36 @@
+# Oracle Cloud VM (Ampere A1, arm64): Streamlit app + Cloudflare Tunnel.
+# The database is Azure SQL (SQL_PLATFORM=AZURE in .env), so there is no SQL Server here.
+# No inbound ports are opened: cloudflared dials out to Cloudflare, and Cloudflare serves
+# www.hemantaryapanwar.com/logistics through deploy/cloudflare-worker.
+#   docker compose -f deploy/docker-compose.oracle.yml up -d --build
+name: logistics
+
+services:
+  app:
+    build:
+      context: ..
+    container_name: logistics-app
+    init: true                  # reaps the background warm-up process when it exits
+    env_file: ../.env
+    environment:
+      SQL_PLATFORM: AZURE
+      HF_HOME: /models
+      STREAMLIT_SERVER_BASE_URL_PATH: ${APP_BASE_PATH:-logistics}
+    expose:
+      - "8501"                  # reachable by cloudflared only, not published on the host
+    volumes:
+      - hf_models:/models       # keeps the bge-m3 download across restarts
+    restart: unless-stopped
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: logistics-tunnel
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN in .env}
+    depends_on:
+      - app
+    restart: unless-stopped
+
+volumes:
+  hf_models:

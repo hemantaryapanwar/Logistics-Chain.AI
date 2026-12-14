@@ -1,8 +1,8 @@
-"""Load the Kaggle CSV into a legacy-style table in the local SQL Server."""
+"""Load the Kaggle CSV into a legacy-style table (local SQL Server or Azure SQL)."""
 import pandas as pd
 from sqlalchemy import text
 
-from db import DATABASE, PROJECT_ROOT, admin_engine
+from db import DATABASE, IS_AZURE, PROJECT_ROOT, admin_engine
 
 DATA_PATH = PROJECT_ROOT / "Data" / "Raw" / "dynamic_supply_chain_logistics_dataset.csv"
 TABLE_NAME = "TBL_SC_FLEET_HIST_RAW"
@@ -22,9 +22,10 @@ LEGACY_MAPPING = {
 
 
 def main():
-    # 1. Ensure the database exists
-    with admin_engine("master", autocommit=True).connect() as conn:
-        conn.execute(text(f"IF DB_ID('{DATABASE}') IS NULL CREATE DATABASE [{DATABASE}]"))
+    # 1. Ensure the database exists (on Azure it is created in the portal, free offer applied)
+    if not IS_AZURE:
+        with admin_engine("master", autocommit=True).connect() as conn:
+            conn.execute(text(f"IF DB_ID('{DATABASE}') IS NULL CREATE DATABASE [{DATABASE}]"))
 
     # 2. Load and reshape
     print(f"Loading CSV from {DATA_PATH}...")

@@ -1,0 +1,16 @@
+.git
+.venv
+.env
+.env.*
+!.env.example
+.claude
+.agents
+.vscode
+.idea
+.DS_Store
+**/__pycache__
+*.pyc
+deploy
+privatekey
+*.key
+*.pem

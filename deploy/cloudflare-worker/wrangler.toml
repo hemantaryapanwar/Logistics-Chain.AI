@@ -1,0 +1,12 @@
+# Deploy: cd deploy/cloudflare-worker && npx wrangler deploy
+name = "logistics-route"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+routes = [
+  { pattern = "www.hemantaryapanwar.com/logistics*", zone_name = "hemantaryapanwar.com" },
+]
+
+[vars]
+# Public hostname configured on the Cloudflare Tunnel (service: http://app:8501)
+ORIGIN_HOST = "logistics-origin.hemantaryapanwar.com"

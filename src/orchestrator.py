@@ -38,7 +38,7 @@ if AGENT_LLM_SETTING == "OPENAI":
     llm = ChatOpenAI(model="gpt-4o", temperature=0)
 
 elif AGENT_LLM_SETTING == "DEEPSEEK":
-    print("🐳 Brain Mode: Utilizing Flagship DeepSeek Cloud Reasoner (deepseek-v4-pro)...")
+    print("🐳 Brain Mode: Utilizing DeepSeek Cloud Reasoner (deepseek-v4-flash)...")
     from langchain_openai import ChatOpenAI
     
     # Fully updated to match 2026 DeepSeek API parameters and endpoint contracts
@@ -65,8 +65,18 @@ llm_with_tools = llm.bind_tools(fde_tools)
 # ==========================================
 # 3. GRAPH ARCHITECTURE ASSEMBLY
 # ==========================================
+PROMPT_PATH = project_root / "src" / "prompts" / "system_prompt.txt"
+try:
+    SYSTEM_PROMPT = SystemMessage(content=PROMPT_PATH.read_text(encoding="utf-8"))
+except FileNotFoundError:
+    print(f"Warning: could not find {PROMPT_PATH}; using a basic fallback prompt.")
+    SYSTEM_PROMPT = SystemMessage(content="You are a helpful AI assistant.")
+
+
 def reasoning_node(state: AgentState):
-    response = llm_with_tools.invoke(state["messages"])
+    # Prepend the system prompt on every call so any caller (CLI or UI) gets it,
+    # without storing it in the conversation history.
+    response = llm_with_tools.invoke([SYSTEM_PROMPT] + state["messages"])
     return {"messages": [response]}
 
 print("⚙️ Compiling LangGraph FDE Orchestrator...")
@@ -89,20 +99,8 @@ if __name__ == "__main__":
     print(f"   Configured Execution: [LLM: {AGENT_LLM_SETTING}] -> [Embeddings: {os.getenv('Embeddings_model', 'LOCAL')}]")
     print("="*55 + "\n")
     
-    # Load the business-structured system prompt from the external file
-    prompt_path = project_root / "src" / "prompts" / "system_prompt.txt"
-    try:
-        with open(prompt_path, "r", encoding="utf-8") as f:
-            system_instructions = f.read()
-    except FileNotFoundError:
-        print(f"Error: Could not find {prompt_path}")
-        system_instructions = "You are a helpful AI assistant." # Basic fallback
-
-    system_prompt = SystemMessage(content=system_instructions)
-    
     thread_config = {"configurable": {"thread_id": "production_test_1"}}
-    fde_agent.invoke({"messages": [system_prompt]}, config=thread_config)
-    
+
     while True:
         user_input = input("\nDispatcher > ")
         if user_input.lower() in ['exit', 'quit']:

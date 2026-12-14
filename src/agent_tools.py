@@ -1,9 +1,10 @@
 import os
-import urllib
+import sys
 import requests
 from pathlib import Path
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from langchain_core.tools import tool
 from langchain_openai import OpenAIEmbeddings
@@ -16,6 +17,9 @@ script_dir = Path(__file__).resolve().parent
 project_root = script_dir.parent  
 
 load_dotenv(dotenv_path=project_root / ".env")
+if str(project_root) not in sys.path:
+    sys.path.insert(0, str(project_root))
+from Scripts.db import agent_engine  # noqa: E402  (LOCAL or AZURE, see SQL_PLATFORM)
 
 PINECONE_API_KEY = os.getenv("PINECONE_API_KEY")
 
@@ -40,11 +44,15 @@ def get_cached_huggingface_embeddings(model_name: str):
 
 EMBEDDINGS_MODEL_SETTING = os.getenv("Embeddings_model", "LOCAL").strip().upper()
 
-db_host = os.getenv("SQL_SERVER_HOST", "localhost")
-db_port = os.getenv("SQL_SERVER_PORT", "1433")
-db_name = os.getenv("SQL_DATABASE", "LogisticsDB")
-db_user = os.getenv("SQL_AGENT_USER", "USR_FDE_RO")
-db_password = os.getenv("SQL_AGENT_PASSWORD")
+_agent_db_engine = None
+
+
+def _get_agent_db_engine():
+    """One pooled engine for the read-only agent login, created on first use."""
+    global _agent_db_engine
+    if _agent_db_engine is None:
+        _agent_db_engine = agent_engine()
+    return _agent_db_engine
 
 if not PINECONE_API_KEY:
     raise ValueError("CRITICAL: Ensure PINECONE_API_KEY is present in your active .env profile.")
@@ -87,37 +95,33 @@ def query_telemetry_db(sql_query: str) -> str:
     Risk_Classification, Delay_Probability, Port_Congestion_Level, Route_Risk_Index.
     Always write standard T-SQL queries.
     """
-    connection_string = (
-            f"DRIVER={{ODBC Driver 18 for SQL Server}};"
-            f"SERVER={db_host},{db_port};"
-            f"DATABASE={db_name};"
-            f"UID={db_user};"
-            f"PWD={db_password};"
-            f"Encrypt=no;"
-            f"TrustServerCertificate=yes;"
-        )
-
-    params = urllib.parse.quote_plus(connection_string)
-    
-    engine = create_engine(f"mssql+pyodbc:///?odbc_connect={params}")
-    
     try:
         if not sql_query.strip().upper().startswith("SELECT"):
             return "SECURITY BLOCK: Only SELECT operations are authorized on this view."
-            
-        with engine.connect() as conn:
-            cursor = conn.execute(text(sql_query))
-            columns = list(cursor.keys())
-            rows = cursor.fetchmany(10)
-            
-            if not rows:
-                return "No records matched the query criteria."
-                
-            formatted_output = f"COLUMNS: {', '.join(columns)}\n"
-            for row in rows:
-                formatted_output += str(tuple(row)) + "\n"
-                
-            return formatted_output
+
+        engine = _get_agent_db_engine()
+
+        # One retry on connection errors: a paused Azure SQL free-offer database can
+        # time out or report "not currently available" (40613) while it resumes.
+        for attempt in range(2):
+            try:
+                with engine.connect() as conn:
+                    cursor = conn.execute(text(sql_query))
+                    columns = list(cursor.keys())
+                    rows = cursor.fetchmany(10)
+                break
+            except OperationalError:
+                if attempt == 1:
+                    raise
+
+        if not rows:
+            return "No records matched the query criteria."
+
+        formatted_output = f"COLUMNS: {', '.join(columns)}\n"
+        for row in rows:
+            formatted_output += str(tuple(row)) + "\n"
+
+        return formatted_output
     except Exception as e:
         return f"Database Error: {str(e)}"
 
