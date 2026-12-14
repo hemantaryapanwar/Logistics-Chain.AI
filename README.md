@@ -64,7 +64,3 @@ Scripts/    Database setup, CSV ingestion, SOP embedding, app warm-up
 deploy/     Oracle VM compose and scripts, Cloudflare Worker
 Data/       Kaggle CSV and the cold-chain SOP
 ```
-
-## Credits
-
-Inspired by [cold-chain-logistics-FDE-Project](https://github.com/nimowhyca/cold-chain-logistics-FDE-Project).
